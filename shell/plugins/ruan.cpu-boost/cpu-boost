@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+boost=/sys/devices/system/cpu/cpufreq/boost
+
+die() { printf '%s\n' "$1" >&2; exit 1; }
+
+# A missing file reports 0, which is how a policy with no boost states shows up.
+max_of() {
+  local file=$1 best=0 value
+  if [[ -r $file ]]; then
+    for value in $(< "$file"); do ((value > best)) && best=$value; done
+  fi
+  printf '%s\n' $((best / 1000))
+}
+
+peaks() {
+  local base=0 top=0 policy value
+  for policy in /sys/devices/system/cpu/cpufreq/policy*; do
+    value=$(max_of "$policy/scaling_available_frequencies"); ((value > base)) && base=$value
+    value=$(max_of "$policy/scaling_boost_frequencies"); ((value > top)) && top=$value
+  done
+  printf '%s %s\n' "$base" "$top"
+}
+
+# Writable only because /etc/tmpfiles.d/cpu-boost.conf grants wheel the knob; else pkexec.
+write_boost() {
+  if [[ -w $boost ]]; then
+    printf '%s\n' "$1" > "$boost"
+  else
+    printf '%s\n' "$1" | pkexec /usr/bin/tee "$boost" > /dev/null
+  fi
+}
+
+[[ -e $boost ]] || die "no cpufreq boost knob on this machine"
+
+case "${1:-status}" in
+  status)
+    read -r base top < <(peaks)
+    writable=false; [[ -w $boost ]] && writable=true
+    printf '{"boost":%s,"writable":%s,"baseMhz":%s,"boostMhz":%s}\n' \
+      "$(< "$boost")" "$writable" "$base" "$top"
+    ;;
+  on) write_boost 1 ;;
+  off) write_boost 0 ;;
+  toggle)
+    if [[ $(< "$boost") == 1 ]]; then write_boost 0; else write_boost 1; fi
+    ;;
+  *) die "usage: cpu-boost [status|on|off|toggle]" ;;
+esac
